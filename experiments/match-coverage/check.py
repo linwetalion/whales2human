@@ -74,10 +74,10 @@ def evaluate(rows, tracks):
                        o['decision'] <= t < o['target'] for o in rows)
         if disjoint and relevant:
             candidates.append((rec, role, t))
-    results = []
+    results, positive_rows = [], {}
     for rec, role, t in candidates:
         timeline = sorted([a for a, _ in tracks[rec, role]] + [t])
-        dated, changed = defaultdict(list), 0
+        dated, affected = defaultdict(list), []
         for o in rows:
             y = o['y']
             if (o['rec'], o['role']) == (rec, role):
@@ -85,13 +85,26 @@ def evaluate(rows, tracks):
                 assert next_start <= o['target']
                 if next_start != o['target']:
                     y = math.log((next_start-o['u'])/SECOND)
-                    changed += 1
+                    affected.append((o['a'], o['p'], o['x'], o['match']))
             dated[o['date']].append((o['base']-y)**2-(o['full']-y)**2)
         score = mean(mean(v) for v in dated.values())
-        results.append((score, rec, role, t, changed, sum(mean(v) > 0 for v in dated.values())))
+        dates = sum(mean(v) > 0 for v in dated.values())
+        results.append((score, rec, role, t, len(affected), dates))
+        if score > 0:
+            positive_rows[rec, role, t] = (score, affected, dates)
     return dict(gain=mean(gains.values()), lower=mean(lows), upper=mean(highs),
                 candidates=len(candidates), minimum=min(results), maximum=max(results),
-                positive=sum(r[0] > 0 for r in results))
+                positive=len(positive_rows), positive_rows=positive_rows)
+
+
+def check_positive(expected, witnesses):
+    actual = {(w['rec'], w['role'], w['start_ns']): w for w in witnesses}
+    assert len(actual) == len(witnesses) and actual.keys() == expected.keys()
+    for key, (score, affected, dates) in expected.items():
+        w = actual[key]
+        assert abs(w['gain'] - score) < 1e-8 and w['positive_dates'] == dates, key
+        rows = [(r['a'], r['p'], r['x'], r['match']) for r in w['affected']]
+        assert w['changed'] == len(rows) and sorted(rows) == sorted(affected), key
 
 
 def main():
@@ -107,7 +120,10 @@ def main():
         primary = analyze.analyze(primary_rows, primary_tracks)
     key = lambda o: (o['a'], o['p'], o['x'])
     left, right = ({key(o): o for o in rs} for rs in (rows, primary_rows))
+    assert len(rows) == len(primary_rows) == len(left) == len(right) == 598
     assert left.keys() == right.keys()
+    assert all(left[k]['match'] == right[k]['match'] for k in left)
+    check_positive(result['positive_rows'], primary['positive_candidates'])
     error = max(abs(left[k][name]-right[k][name]) for k in left for name in ('base', 'full'))
     assert error < 1e-7, error
     for name in ('gain', 'lower', 'upper'):
@@ -128,6 +144,7 @@ def main():
         if k not in first or (o['decision'], o['a']) < (first[k]['decision'], first[k]['a']):
             first[k] = o
     secondary = evaluate(list(first.values()), tracks)
+    assert len(first) == primary['distinct_target_fixed_fits']['n'] == 397
     for name in ('gain', 'lower', 'upper'):
         assert abs(secondary[name]-primary['distinct_target_fixed_fits'][name]) < 1e-8
     print('CHECK OK: 598 predictions; max difference', f'{error:.3g}',
